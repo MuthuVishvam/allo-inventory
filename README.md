@@ -1,215 +1,93 @@
-# 🏥 Allo Inventory Reservation System
+# Allo Health Inventory Reservation System
 
-A full-stack inventory reservation system inspired by real-world healthcare and e-commerce workflows.
-This project demonstrates how stock can be reserved, confirmed, or released with proper concurrency handling and expiry logic.
+Inventory reservation dashboard for multi-warehouse healthcare retail. Stock is reserved for 10 minutes during checkout, then either confirmed as sold or released back to availability.
 
----
+## Tech Stack
 
-## 🚀 Features
+- Next.js App Router with TypeScript
+- Prisma ORM with hosted PostgreSQL
+- Zod validation shared by API and forms
+- Tailwind CSS with shadcn-style components and Sonner toasts
+- Vercel Cron for expiry cleanup
 
-* 📦 View products and warehouse-wise inventory
-* 🔒 Reserve stock (temporary lock with expiry)
-* ⏳ Live countdown timer for reservation expiry
-* ✅ Confirm reservation (final purchase)
-* ❌ Cancel reservation (release stock)
-* 🔄 Auto-release expired reservations
-* ⚠️ Proper error handling (409: insufficient stock, 410: expired reservation)
-* 🔔 Toast notifications for better UX
-* 📊 Clean dashboard UI with status badges
+## Run Locally
 
----
+1. Install dependencies:
 
-## 🛠 Tech Stack
-
-**Frontend**
-
-* Next.js (Pages Router)
-* React
-* Tailwind CSS
-
-**Backend**
-
-* Node.js + Express
-* Prisma ORM
-
-**Database**
-
-* PostgreSQL (Supabase)
-
----
-
-## 📂 Project Structure
-
-```
-allo-inventory/
-├── pages/                 # Frontend (Next.js)
-│   ├── index.js           # Dashboard
-│   └── reservation/[id].js # Reservation page
-│
-├── src/
-│   ├── routes/            # Express routes
-│   ├── utils/             # Background jobs (expiry)
-│   └── server.js          # Backend server
-│
-├── prisma/
-│   └── schema.prisma      # Database schema
-│
-├── lib/
-│   └── api.js             # Frontend API calls
-```
-
----
-
-## ⚙️ Setup Instructions
-
-### 1️⃣ Clone the repository
-
-```
-git clone https://github.com/your-username/allo-inventory.git
-cd allo-inventory
-```
-
----
-
-### 2️⃣ Install dependencies
-
-```
+```bash
 npm install
 ```
 
----
+2. Create `.env` from `.env.example`:
 
-### 3️⃣ Setup environment variables
-
-Create a `.env` file:
-
-```
-DATABASE_URL=your_postgresql_connection_string
+```bash
+DATABASE_URL="postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require"
+CRON_SECRET="replace-with-a-long-random-secret"
 ```
 
-👉 Use Supabase / Neon / Railway for hosted PostgreSQL
+Use a hosted PostgreSQL database such as Supabase or Neon.
 
----
+3. Run migrations and seed data:
 
-### 4️⃣ Run database migrations
-
-```
+```bash
 npx prisma migrate dev
+npm run db:seed
 ```
 
----
+4. Start the app:
 
-### 5️⃣ Seed sample data
-
-```
-node seed.js
-```
-
----
-
-### 6️⃣ Run backend server
-
-```
-npm run server
-```
-
----
-
-### 7️⃣ Run frontend
-
-```
+```bash
 npm run dev
 ```
 
-👉 Open: http://localhost:3000
+Open the local Next.js URL printed by the dev server.
 
----
+## Concurrency
 
-## 🔄 Reservation Flow
+`POST /api/reservations` is protected with a Prisma transaction and PostgreSQL row locking:
 
-1. User selects a product and clicks **Reserve**
-2. System:
+```sql
+SELECT id, "totalStock", "reservedStock"
+FROM "Inventory"
+WHERE "productId" = $1 AND "warehouseId" = $2
+FOR UPDATE
+```
 
-   * Checks available stock
-   * Creates a reservation (PENDING)
-   * Locks stock (reservedStock++)
-3. Reservation expires after 10 minutes if not confirmed
-4. User can:
+`FOR UPDATE` locks the matching inventory row until the transaction commits. If two customers try to reserve the last unit at the same time, the second request waits for the first transaction to finish, then re-checks `totalStock - reservedStock`. That gives exactly one successful reservation and one `409` when only one unit remains.
 
-   * ✅ Confirm → status becomes CONFIRMED
-   * ❌ Cancel → stock is released
-5. Expired reservations are automatically cleaned up
+## Expiry
 
----
+Expiry uses two layers:
 
-## ⏳ Reservation Expiry Strategy
+- Vercel Cron calls `GET /api/cron/expire-reservations` every minute. It finds expired `PENDING` reservations and releases them in transactions.
+- Lazy cleanup runs on `GET /api/reservations/:id`. If a pending reservation is already expired, the API releases stock immediately and returns `410`.
 
-Implemented using:
+There is no `setInterval` server job, so the deployment model works on Vercel.
 
-* Background interval job (`setInterval`)
-* Runs every minute
-* Finds expired reservations
-* Releases reserved stock
-* Updates status
+## Idempotency
 
-👉 In production, this can be replaced with:
+Create and confirm endpoints accept an `Idempotency-Key` header. The API takes a PostgreSQL advisory transaction lock for that key, checks the `IdempotencyKey` table, and returns the cached `responseBody` and `statusCode` on retries. If the key is new, the endpoint completes the operation and stores the response before committing.
 
-* Vercel Cron Jobs
-* Queue workers (BullMQ, RabbitMQ)
+## API Summary
 
----
+- `GET /api/products`
+- `GET /api/warehouses`
+- `POST /api/reservations`
+- `GET /api/reservations/:id`
+- `POST /api/reservations/:id/confirm`
+- `POST /api/reservations/:id/release`
+- `GET /api/cron/expire-reservations`
 
-## ⚠️ Error Handling
+## Deployment
 
-| Status Code | Meaning             |
-| ----------- | ------------------- |
-| 400         | Invalid request     |
-| 404         | Resource not found  |
-| 409         | Not enough stock    |
-| 410         | Reservation expired |
+Set `DATABASE_URL` and `CRON_SECRET` in Vercel. The included `vercel.json` registers:
 
-All errors are properly shown in UI using toast notifications.
+```json
+{ "crons": [{ "path": "/api/cron/expire-reservations", "schedule": "* * * * *" }] }
+```
 
----
+Run Prisma migrations against the hosted database during setup.
 
-## 🌟 Bonus (Optional Improvements)
+## Trade-offs
 
-* Idempotency-Key support for safe retries
-* Redis for distributed locking
-* API rate limiting
-* Authentication layer
-* Deployment on Vercel + Supabase
-
----
-
-## 📸 Screenshots (Add later)
-
-* Dashboard page
-* Reservation checkout page
-* Countdown timer
-* Status badges
-
----
-
-## 🧠 Key Learnings
-
-* Inventory consistency handling
-* Reservation pattern design
-* Backend + frontend integration
-* Error handling in real-world systems
-* UX improvements with live updates
-
----
-
-## 👨‍💻 Author
-
-**Muthu Vishvam S**
-GitHub: https://github.com/MuthuVishvam
-
----
-
-## ⭐ If you like this project
-
-Give it a star ⭐ and feel free to fork!
-
----
+With more time, I would add Redis for cross-service retry coordination, authentication and role-based access, automated concurrency tests, end-to-end Playwright coverage for checkout states, audit logs for stock movements, and a richer admin view for warehouse operators.
